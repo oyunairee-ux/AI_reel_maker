@@ -84,8 +84,8 @@ export async function generateImage(description, anchorImages = [], modelId = MO
 
   const parts = [];
   const promptPrefix = refs.length > 0
-    ? `Generate an image based on this description. Reference images are provided below in order as image 1, image 2, image 3. Use them according to the description.\n\nDescription: `
-    : '';
+    ? `Generate a vertical image (1080x1920px, 9:16 aspect ratio) perfect for social media reels based on this description. Reference images are provided below in order as image 1, image 2, image 3. Use them according to the description.\n\nDescription: `
+    : 'Generate a vertical image (1080x1920px, 9:16 aspect ratio) perfect for social media reels. Description: ';
   parts.push({ text: promptPrefix + description });
 
   for (const n of refs) {
@@ -99,7 +99,13 @@ export async function generateImage(description, anchorImages = [], modelId = MO
   const response = await ai.models.generateContent({
     model: modelId,
     contents: [{ parts }],
-    config: { responseModalities: ['TEXT', 'IMAGE'] },
+    config: { 
+      responseModalities: ['TEXT', 'IMAGE'],
+      imageConfig: {
+        aspectRatio: '9:16',
+        outputImageSize: { width: 1080, height: 1920 }
+      }
+    },
   });
   const outParts = response?.candidates?.[0]?.content?.parts || [];
   for (const part of outParts) {
@@ -207,6 +213,172 @@ export async function generateTTSElevenLabs(text, voiceId) {
 export async function generateTTS(text, provider = 'gemini', voice = 'Kore') {
   if (provider === 'elevenlabs') return generateTTSElevenLabs(text, voice);
   return generateTTSGemini(text, voice);
+}
+
+/**
+ * Translate all scene narrations to a target language.
+ * @param {Array} scenes - Array of scene objects with narration field
+ * @param {string} targetLanguage - Target language name (e.g., "Spanish", "French", "Mandarin Chinese")
+ * @returns {Promise<Array<string>>} - Array of translated narrations in same order
+ */
+export async function translateNarrations(scenes, targetLanguage) {
+  if (!ai) throw new Error('API key not configured');
+  if (!scenes || scenes.length === 0) throw new Error('No scenes to translate');
+  
+  const narrations = scenes.map(s => s.narration || '').filter(n => n.trim());
+  if (narrations.length === 0) throw new Error('No narrations found');
+  
+  const prompt = `Translate the following narrations to ${targetLanguage}. Preserve any emotion tags in square brackets like [excited] or [whispering]. Return ONLY the translated narrations separated by the delimiter "|||" with no additional text, explanations, or numbering.
+
+Narrations to translate:
+${narrations.map((n, i) => `${i + 1}. ${n}`).join('\n')}
+
+Return format: translation1|||translation2|||translation3`;
+
+  const response = await ai.models.generateContent({
+    model: MODELS.text,
+    contents: [{ parts: [{ text: prompt }] }],
+  });
+  
+  const text = response?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!text) throw new Error('No response from Gemini');
+  
+  // Split by delimiter and clean up
+  const translated = text.split('|||').map(t => t.trim());
+  
+  // Ensure we have the same number of translations as original narrations
+  if (translated.length !== narrations.length) {
+    console.warn(`Translation count mismatch: expected ${narrations.length}, got ${translated.length}`);
+  }
+  
+  return translated;
+}
+
+/**
+ * Generate a catchy YouTube title based on the movie script and images.
+ * @param {Array} scenes - Array of scene objects
+ * @param {Array<Blob|null>} anchorImages - Optional anchor images
+ * @returns {Promise<string>} - YouTube title (under 100 characters)
+ */
+export async function generateYouTubeTitle(scenes, anchorImages = []) {
+  if (!ai) throw new Error('API key not configured');
+  if (!scenes || scenes.length === 0) throw new Error('No scenes available');
+  
+  const scriptSummary = scenes.map(s => 
+    `Scene ${s.sceneNumber}: ${s.description || s.narration}`
+  ).join('\n');
+  
+  const parts = [{ 
+    text: `Create a catchy, engaging YouTube title (under 100 characters) for this video content:\n\n${scriptSummary}\n\nReturn ONLY the title text with no quotes, explanations, or additional formatting.` 
+  }];
+  
+  // Include anchor images if available
+  for (let i = 0; i < 3; i++) {
+    const img = anchorImages[i];
+    if (img) {
+      const base64 = await blobToBase64(img);
+      parts.push({ inlineData: { mimeType: img.type || 'image/png', data: base64 } });
+    }
+  }
+  
+  const response = await ai.models.generateContent({
+    model: MODELS.text,
+    contents: [{ parts }],
+  });
+  
+  const title = response?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!title) throw new Error('No title generated');
+  
+  // Remove quotes if present
+  return title.replace(/^["']|["']$/g, '').substring(0, 100);
+}
+
+/**
+ * Generate a detailed YouTube description with timestamps.
+ * @param {Array} scenes - Array of scene objects
+ * @param {Array<Blob|null>} anchorImages - Optional anchor images
+ * @returns {Promise<string>} - YouTube description with timestamps
+ */
+export async function generateYouTubeDescription(scenes, anchorImages = []) {
+  if (!ai) throw new Error('API key not configured');
+  if (!scenes || scenes.length === 0) throw new Error('No scenes available');
+  
+  const scriptDetail = scenes.map(s => 
+    `Scene ${s.sceneNumber}:\nDescription: ${s.description}\nNarration: ${s.narration}`
+  ).join('\n\n');
+  
+  const parts = [{ 
+    text: `Create an engaging YouTube video description for this content. Include:\n1. A compelling opening paragraph\n2. Scene-by-scene timestamps (estimate 5-10 seconds per scene)\n3. Relevant hashtags at the end\n\nVideo content:\n${scriptDetail}\n\nReturn the complete description ready to paste into YouTube.` 
+  }];
+  
+  // Include anchor images if available
+  for (let i = 0; i < 3; i++) {
+    const img = anchorImages[i];
+    if (img) {
+      const base64 = await blobToBase64(img);
+      parts.push({ inlineData: { mimeType: img.type || 'image/png', data: base64 } });
+    }
+  }
+  
+  const response = await ai.models.generateContent({
+    model: MODELS.text,
+    contents: [{ parts }],
+  });
+  
+  const description = response?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!description) throw new Error('No description generated');
+  
+  return description;
+}
+
+/**
+ * Generate an eye-catching YouTube thumbnail image.
+ * @param {Array} scenes - Array of scene objects
+ * @param {Array<Blob|null>} anchorImages - Optional anchor images
+ * @param {string} modelId - Image model ID (default: gemini-2.5-flash-image)
+ * @returns {Promise<Blob>} - Thumbnail image blob
+ */
+export async function generateYouTubeThumbnail(scenes, anchorImages = [], modelId = 'gemini-2.5-flash-image') {
+  if (!ai) throw new Error('API key not configured');
+  if (!scenes || scenes.length === 0) throw new Error('No scenes available');
+  
+  // Create a compelling thumbnail prompt based on the most visually interesting scene
+  const mostInterestingScene = scenes[0]; // Could be enhanced with better selection logic
+  const scriptContext = scenes.slice(0, 3).map(s => s.description).join('. ');
+  
+  const parts = [{ 
+    text: `Create a bold, eye-catching vertical YouTube Shorts thumbnail image (1080x1920px, 9:16 aspect ratio). Style: vibrant colors, high contrast, dynamic composition. Content should be based on: ${scriptContext}. Make it visually striking and click-worthy for social media reels.` 
+  }];
+  
+  // Include anchor images as style reference
+  for (let i = 0; i < 3; i++) {
+    const img = anchorImages[i];
+    if (img) {
+      const base64 = await blobToBase64(img);
+      parts.push({ inlineData: { mimeType: img.type || 'image/png', data: base64 } });
+    }
+  }
+  
+  const response = await ai.models.generateContent({
+    model: modelId,
+    contents: [{ parts }],
+    config: { 
+      responseModalities: ['TEXT', 'IMAGE'],
+      imageConfig: {
+        aspectRatio: '9:16',
+        outputImageSize: { width: 1080, height: 1920 }
+      }
+    },
+  });
+  
+  const outParts = response?.candidates?.[0]?.content?.parts || [];
+  for (const part of outParts) {
+    if (part.inlineData?.data) {
+      const bytes = Uint8Array.from(atob(part.inlineData.data), c => c.charCodeAt(0));
+      return new Blob([bytes], { type: part.inlineData.mimeType || 'image/png' });
+    }
+  }
+  throw new Error('No thumbnail image in response');
 }
 
 function pcmToWav(pcm, sampleRate = 24000, numChannels = 1) {

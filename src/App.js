@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef } from 'react';
-import { generateScenes, generateImage, generateTTS, fetchElevenLabsVoices } from './services/gemini';
+import { generateScenes, generateImage, generateTTS, fetchElevenLabsVoices, translateNarrations, generateYouTubeTitle, generateYouTubeDescription, generateYouTubeThumbnail } from './services/gemini';
 import { assembleVideo } from './services/ffmpegService';
 import { createAssistantChat, sendAssistantMessage } from './services/apiService';
 import MovieInput from './components/MovieInput';
@@ -8,6 +8,7 @@ import AnimatedDots from './components/AnimatedDots';
 import SceneEditor from './components/SceneEditor';
 import VideoAssembly from './components/VideoAssembly';
 import ChatAssistant from './components/ChatAssistant';
+import YouTubeMetadata from './components/YouTubeMetadata';
 
 function getProjectName() {
   const now = new Date();
@@ -44,6 +45,18 @@ function App() {
   const [chatLoading, setChatLoading] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const assistantChatRef = useRef(null);
+  
+  // YouTube metadata state
+  const [youtubeTitle, setYoutubeTitle] = useState('');
+  const [youtubeDescription, setYoutubeDescription] = useState('');
+  const [youtubeThumbnail, setYoutubeThumbnail] = useState(null);
+  const [youtubeLoading, setYoutubeLoading] = useState({ title: false, description: false, thumbnail: false });
+  
+  // Translation state
+  const [translatedNarrations, setTranslatedNarrations] = useState([]);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const [targetLanguage, setTargetLanguage] = useState('');
+  const [translationLoading, setTranslationLoading] = useState(false);
 
   const handleGenerateScenes = useCallback(async () => {
     if (!movieIdea.trim()) return;
@@ -83,6 +96,13 @@ function App() {
     }
   }, [scenes, anchorImages, imageModel]);
 
+  const handleUploadImage = useCallback((index, file) => {
+    if (!file) return;
+    setScenes((prev) =>
+      prev.map((s, i) => (i === index ? { ...s, imageBlob: file } : s))
+    );
+  }, []);
+
   React.useEffect(() => {
     if (voiceProvider === 'elevenlabs') {
       fetchElevenLabsVoices()
@@ -102,14 +122,14 @@ function App() {
     });
   }, []);
 
-  const handleGenerateAudio = useCallback(async (index) => {
-    const scene = scenes[index];
-    if (!scene?.narration) return;
+  const handleGenerateAudio = useCallback(async (index, narrationText) => {
+    const textToUse = narrationText || scenes[index]?.narration;
+    if (!textToUse) return;
     setGeneratingIndex(index);
     setError(null);
     try {
       const voiceToUse = voiceProvider === 'elevenlabs' ? elevenLabsVoiceId : voice;
-      const blob = await generateTTS(scene.narration, voiceProvider, voiceToUse);
+      const blob = await generateTTS(textToUse, voiceProvider, voiceToUse);
       setScenes((prev) =>
         prev.map((s, i) => (i === index ? { ...s, audioBlob: blob } : s))
       );
@@ -127,16 +147,131 @@ function App() {
     setProjectName(getProjectName());
   }, []);
 
+  // Translation handlers
+  const handleTranslate = useCallback(async (language) => {
+    if (!language || scenes.length === 0) return;
+    setTranslationLoading(true);
+    setError(null);
+    try {
+      const translated = await translateNarrations(scenes, language);
+      setTranslatedNarrations(translated);
+      setTargetLanguage(language);
+      setShowTranslation(true);
+    } catch (err) {
+      setError(err?.message || 'Failed to translate narrations');
+    } finally {
+      setTranslationLoading(false);
+    }
+  }, [scenes]);
+
+  const handleToggleTranslation = useCallback(() => {
+    setShowTranslation((prev) => !prev);
+  }, []);
+
+  // YouTube metadata handlers
+  const handleGenerateYouTubeTitle = useCallback(async () => {
+    if (scenes.length === 0) return;
+    setYoutubeLoading((prev) => ({ ...prev, title: true }));
+    setError(null);
+    try {
+      const title = await generateYouTubeTitle(scenes, anchorImages);
+      setYoutubeTitle(title);
+    } catch (err) {
+      setError(err?.message || 'Failed to generate YouTube title');
+    } finally {
+      setYoutubeLoading((prev) => ({ ...prev, title: false }));
+    }
+  }, [scenes, anchorImages]);
+
+  const handleGenerateYouTubeDescription = useCallback(async () => {
+    if (scenes.length === 0) return;
+    setYoutubeLoading((prev) => ({ ...prev, description: true }));
+    setError(null);
+    try {
+      const description = await generateYouTubeDescription(scenes, anchorImages);
+      setYoutubeDescription(description);
+    } catch (err) {
+      setError(err?.message || 'Failed to generate YouTube description');
+    } finally {
+      setYoutubeLoading((prev) => ({ ...prev, description: false }));
+    }
+  }, [scenes, anchorImages]);
+
+  const handleGenerateYouTubeThumbnail = useCallback(async (modelId) => {
+    if (scenes.length === 0) return;
+    setYoutubeLoading((prev) => ({ ...prev, thumbnail: true }));
+    setError(null);
+    try {
+      const thumbnail = await generateYouTubeThumbnail(scenes, anchorImages, modelId);
+      setYoutubeThumbnail(thumbnail);
+    } catch (err) {
+      setError(err?.message || 'Failed to generate YouTube thumbnail');
+    } finally {
+      setYoutubeLoading((prev) => ({ ...prev, thumbnail: false }));
+    }
+  }, [scenes, anchorImages]);
+
+  // Chat tool callbacks
+  const handleChatTranslate = useCallback((translated, language) => {
+    setTranslatedNarrations(translated);
+    setTargetLanguage(language);
+    setShowTranslation(true);
+    setChatMessages((prev) => [...prev.slice(0, -1), { 
+      role: 'assistant', 
+      content: `✓ Translations applied to scene editor. Toggle to view ${language} translations.` 
+    }]);
+  }, []);
+
+  const handleChatYouTubeTitle = useCallback((title) => {
+    setYoutubeTitle(title);
+    setChatMessages((prev) => [...prev.slice(0, -1), { 
+      role: 'assistant', 
+      content: `✓ YouTube title generated and updated in the YouTube Metadata section below.` 
+    }]);
+  }, []);
+
+  const handleChatYouTubeDescription = useCallback((description) => {
+    setYoutubeDescription(description);
+    setChatMessages((prev) => [...prev.slice(0, -1), { 
+      role: 'assistant', 
+      content: `✓ YouTube description generated and updated in the YouTube Metadata section below.` 
+    }]);
+  }, []);
+
+  const handleChatYouTubeThumbnail = useCallback((thumbnail) => {
+    setYoutubeThumbnail(thumbnail);
+    setChatMessages((prev) => [...prev.slice(0, -1), { 
+      role: 'assistant', 
+      content: `✓ YouTube thumbnail generated and updated in the YouTube Metadata section below.` 
+    }]);
+  }, []);
+
   const handleChatSend = useCallback(
     async (message) => {
       if (!message.trim()) return;
+      
+      // Prepend script context to message
+      let contextualMessage = message;
+      if (scenes.length > 0) {
+        const scriptContext = '=== CURRENT MOVIE SCRIPT ===\\n' + 
+          scenes.map(s => `Scene ${s.sceneNumber}:\\nDescription: ${s.description}\\nNarration: ${s.narration}\\n`).join('\\n') +
+          '\\n=== USER MESSAGE ===\\n';
+        contextualMessage = scriptContext + message;
+      }
+      
       setChatMessages((prev) => [...prev, { role: 'user', content: message }]);
       setChatLoading(true);
       setError(null);
       try {
         console.log('[AI Reel Maker] Sending message...');
         if (!assistantChatRef.current) {
-          assistantChatRef.current = await createAssistantChat();
+          assistantChatRef.current = await createAssistantChat(
+            handleAssistantScript,
+            handleChatTranslate,
+            handleChatYouTubeTitle,
+            handleChatYouTubeDescription,
+            handleChatYouTubeThumbnail
+          );
           console.log('[AI Reel Maker] Chat created');
         }
         const chat = assistantChatRef.current;
@@ -153,7 +288,18 @@ function App() {
             return next;
           });
         };
-        await sendAssistantMessage(chat, message, handleAssistantScript, anchorImages, onChunk);
+        await sendAssistantMessage(
+          chat, 
+          contextualMessage, 
+          handleAssistantScript, 
+          anchorImages, 
+          onChunk,
+          handleChatTranslate,
+          handleChatYouTubeTitle,
+          handleChatYouTubeDescription,
+          handleChatYouTubeThumbnail,
+          scenes
+        );
       } catch (err) {
         console.error('[AI Reel Maker] Error:', err);
         setChatMessages((prev) => {
@@ -171,7 +317,7 @@ function App() {
         setChatLoading(false);
       }
     },
-    [handleAssistantScript, anchorImages]
+    [handleAssistantScript, anchorImages, scenes, handleChatTranslate, handleChatYouTubeTitle, handleChatYouTubeDescription, handleChatYouTubeThumbnail]
   );
 
   const handleAssemble = useCallback(async () => {
@@ -231,9 +377,9 @@ function App() {
             <button
               onClick={handleGenerateScenes}
               disabled={loading || !movieIdea.trim()}
-              className="px-6 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-600 disabled:cursor-not-allowed text-white font-medium transition-colors"
+              className="px-6 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-600 disabled:cursor-not-allowed text-white font-medium transition-colors min-w-[160px] text-left"
             >
-              {loading ? <AnimatedDots prefix="Generating" /> : 'Generate Scenes'}
+              {loading ? <span>Generating...</span> : 'Generate Scenes'}
             </button>
           </div>
         </section>
@@ -255,8 +401,30 @@ function App() {
                 elevenLabsVoiceId={elevenLabsVoiceId}
                 onElevenLabsVoiceChange={setElevenLabsVoiceId}
                 onGenerateImage={handleGenerateImage}
+                onUploadImage={handleUploadImage}
                 onGenerateAudio={handleGenerateAudio}
                 generating={generatingIndex}
+                translatedNarrations={translatedNarrations}
+                showTranslation={showTranslation}
+                targetLanguage={targetLanguage}
+                onTranslate={handleTranslate}
+                onToggleTranslation={handleToggleTranslation}
+                translationLoading={translationLoading}
+              />
+            </section>
+
+            <section className="mb-8 p-6 rounded-xl bg-slate-800/50 border border-slate-700">
+              <h2 className="text-lg font-semibold text-slate-200 mb-4">2.5. YouTube Metadata</h2>
+              <YouTubeMetadata
+                scenes={scenes}
+                anchorImages={anchorImages}
+                youtubeTitle={youtubeTitle}
+                youtubeDescription={youtubeDescription}
+                youtubeThumbnail={youtubeThumbnail}
+                onGenerateTitle={handleGenerateYouTubeTitle}
+                onGenerateDescription={handleGenerateYouTubeDescription}
+                onGenerateThumbnail={handleGenerateYouTubeThumbnail}
+                loading={youtubeLoading}
               />
             </section>
 
